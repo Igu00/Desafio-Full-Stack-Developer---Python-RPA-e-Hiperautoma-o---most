@@ -1,7 +1,9 @@
-import json
 from datetime import datetime
-from log import BaseLogger
+
+from log import obter_logger
 from robo.portal_transparencia.web_bot import WebBot
+
+MENSAGEM_ERRO_DOCUMENTO = "Não foi possível retornar os dados no tempo de resposta solicitado"
 
 
 class Orquestrador:
@@ -9,50 +11,42 @@ class Orquestrador:
     def __init__(self, termo_busca: str, filtro: str = None, tipo_busca: str = "nome", headless: bool = True):
         self.termo_busca = termo_busca
         self.filtro = filtro
-        self.tipo_busca = tipo_busca  # "cpf", "nome" ou "nis"
+        self.tipo_busca = tipo_busca
         self.bot = WebBot(headless=headless)
-        self.logger = BaseLogger(tribunal='Portal Transparência')
+        self.logger = obter_logger("orquestrador")
 
     async def executar(self) -> dict:
         resultado = self._criar_resultado_base()
 
         try:
-            self.logger.log_info(f"Buscando: {self.termo_busca}")
+            self.logger.info(f"Iniciando busca por: {self.termo_busca}")
             await self.bot.iniciar()
-
             await self.bot.acessar_portal()
             await self.bot.realizar_busca(self.termo_busca, self.filtro)
 
             encontrou = await self.bot.acessar_primeiro_resultado()
             if not encontrou:
                 resultado["status"] = "sem_resultados"
-                if self.tipo_busca in ("cpf", "nis"):
-                    resultado["mensagem"] = "Não foi possível retornar os dados no tempo de resposta solicitado"
-                else:
-                    resultado["mensagem"] = f"Foram encontrados 0 resultados para o termo {self.termo_busca}"
-                self.logger.log_info("Sem resultados")
+                resultado["mensagem"] = self._mensagem_sem_resultados()
+                self.logger.info("Busca finalizada sem resultados")
                 return resultado
 
-            dados_pessoa = await self.bot.coletar_dados_pessoa()
-            resultado["pessoa"] = dados_pessoa
-
-            evidencia = await self.bot.capturar_evidencia()
-            resultado["evidencia_base64"] = evidencia
+            resultado["pessoa"] = await self.bot.coletar_dados_pessoa()
+            resultado["evidencia_base64"] = await self.bot.capturar_evidencia()
 
             await self.bot.expandir_recebimentos()
             beneficios_resumo = await self.bot.coletar_beneficios_resumo()
-            self.logger.log_info(f"{len(beneficios_resumo)} benefício(s) encontrado(s)")
+            self.logger.info(f"{len(beneficios_resumo)} benefício(s) encontrado(s)")
 
             resultado["beneficios"] = await self._coletar_detalhes_beneficios(beneficios_resumo)
-
             resultado["status"] = "sucesso"
             resultado["mensagem"] = f"{len(resultado['beneficios'])} benefício(s) processado(s)"
-            self.logger.log_info(f"Concluído - {resultado['mensagem']}")
+            self.logger.info(f"Execução concluída - {resultado['mensagem']}")
 
         except Exception as e:
             resultado["status"] = "erro"
             resultado["mensagem"] = str(e)
-            self.logger.log_error(f"Falha na execução: {e}")
+            self.logger.error(f"Falha na execução: {e}")
 
         finally:
             await self.bot.finalizar()
@@ -60,50 +54,37 @@ class Orquestrador:
         return resultado
 
     async def _coletar_detalhes_beneficios(self, beneficios_resumo: list) -> list:
-        dados_beneficios = []
-        url_pagina_pessoa = self.bot.page.url
+        beneficios = []
 
-        for beneficio in beneficios_resumo:
-            nome = beneficio["tipo_recurso"]
-            self.logger.log_info(f"Processando: {nome}")
-
-            beneficio_data = {
-                "tipo_recurso": nome,
-                "nis": beneficio["nis"],
-                "nome_beneficiario": beneficio["nome_beneficiario"],
-                "valor_recebido": beneficio["valor_recebido"],
+        for resumo in beneficios_resumo:
+            beneficio = {
+                "tipo_recurso": resumo["tipo_recurso"],
+                "nis": resumo["nis"],
+                "nome_beneficiario": resumo["nome_beneficiario"],
+                "valor_recebido": resumo["valor_recebido"],
                 "parcelas": [],
-                "detalhe_base64": ""
+                "detalhe_base64": "",
             }
+            self.logger.info(f"Processando benefício: {beneficio['tipo_recurso']}")
 
             try:
-                link = beneficio.get("link_detalhar", "")
-                if not link:
-                    self.logger.log_warning(f"'{nome}' sem link de detalhe")
-                    dados_beneficios.append(beneficio_data)
-                    continue
-
-                acessou = await self.bot.acessar_detalhe_beneficio(link)
-                if not acessou:
-                    dados_beneficios.append(beneficio_data)
-                    continue
-
-                detalhe_b64 = await self.bot.capturar_detalhe_beneficio_base64()
-                beneficio_data["detalhe_base64"] = detalhe_b64
-
-                parcelas = await self.bot.coletar_parcelas_detalhe()
-                beneficio_data["parcelas"] = parcelas
-
-                await self.bot.navegar(url_pagina_pessoa)
-                await self.bot.esperar_carregamento()
-                await self.bot.aguardar(0.3)
-
+                acessou = await self.bot.acessar_detalhe_beneficio(resumo["link_detalhar"])
+                if acessou:
+                    beneficio["detalhe_base64"] = await self.bot.capturar_detalhe_beneficio_base64()
+                    beneficio["parcelas"] = await self.bot.coletar_parcelas_detalhe()
+                else:
+                    self.logger.warning(f"Benefício '{beneficio['tipo_recurso']}' sem link de detalhe")
             except Exception as e:
-                self.logger.log_error(f"Falha em '{nome}': {e}")
+                self.logger.error(f"Falha ao detalhar '{beneficio['tipo_recurso']}': {e}")
 
-            dados_beneficios.append(beneficio_data)
+            beneficios.append(beneficio)
 
-        return dados_beneficios
+        return beneficios
+
+    def _mensagem_sem_resultados(self) -> str:
+        if self.tipo_busca in ("cpf", "nis"):
+            return MENSAGEM_ERRO_DOCUMENTO
+        return f"Foram encontrados 0 resultados para o termo {self.termo_busca}"
 
     def _criar_resultado_base(self) -> dict:
         return {
@@ -114,5 +95,5 @@ class Orquestrador:
             "filtro": self.filtro,
             "pessoa": {},
             "evidencia_base64": "",
-            "beneficios": []
+            "beneficios": [],
         }

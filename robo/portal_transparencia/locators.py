@@ -1,6 +1,3 @@
-from abc import ABC
-
-
 FILTROS_DISPONIVEIS = {
     "servidores e pensionistas":             'label[for="servidorPublico"]',
     "beneficiario de programa social":       'label[for="beneficiarioProgramaSocial"]',
@@ -14,45 +11,30 @@ FILTROS_DISPONIVEIS = {
 }
 
 
-class Locators(ABC):
+class Locators:
 
-    # Cookie bar
-    BOTAO_ACEITAR_COOKIES = 'button:has-text("Aceitar todos")'
-    COOKIE_BAR = '#footer-brasil'
-
-    # Página inicial - Portal da Transparência
-    LINK_PESSOA_FISICA = '#link-consulta-pessoa-fisica'
     BOTAO_ACESSAR_BUSCA = '#button-consulta-pessoa-fisica'
 
-    # Página de busca
     INPUT_BUSCA = '#termo'
     BOTAO_EXPANDIR_FILTROS = 'button[aria-controls="box-busca-refinada"]'
     BOTAO_CONSULTAR = '#btnConsultarPF'
-    BOTAO_LIMPAR_FILTROS = '#btnLimparFiltrosPF'
 
-    # Resultados da busca
     CONTAINER_RESULTADOS = '#resultados'
-    LINK_PRIMEIRO_RESULTADO = '#resultados a.link-busca-nome:first-of-type'
+    CONTADOR_RESULTADOS = '#countResultados'
+    LINK_PRIMEIRO_RESULTADO = '#resultados a.link-busca-nome'
 
-    # Página de detalhes - Pessoa Física
     CAMPO_NOME = 'div.col-sm-4:has(strong:text-is("Nome")) span'
     CAMPO_CPF = 'div.col-sm-3:has(strong:text-is("CPF")) span'
     CAMPO_LOCALIDADE = 'div.col-sm-3:has(strong:text-is("Localidade")) span'
 
-    # Seção de recebimentos de recursos
     BOTAO_EXPANDIR_RECEBIMENTOS = 'button[aria-controls="accordion-recebimentos-recursos"]'
-    CONTAINER_RECEBIMENTOS = 'div.box-ficha__resultados'
     BLOCOS_BENEFICIO = 'div.box-ficha__resultados div.br-table'
-    LINK_DETALHAR_GENERICO = 'a.br-button'
 
-    # Captcha Amazon
     BOTAO_CAPTCHA = '#amzn-captcha-verify-button'
-    CAPTCHA_CONTAINER = '#captcha-container'
 
-    # Página de detalhe do benefício
     ACCORDION_DETALHE = '#accordion1'
-    CONTEUDO_DETALHE = '#detalhe'
-    TABELA_DETALHE = '#tabelaDetalhe'
-    LINHAS_DETALHE = '#tabelaDetalhe tbody tr'
-    HEADERS_DETALHE = '#tabelaDetalhe thead th'
-    BOTAO_PAGINACAO_COMPLETA = '#btnPaginacaoCompleta'
+    TABELA_DETALHE = 'table[id^="tabelaDetalhe"]'
+    HEADERS_TABELA = '#{id} thead th'
+    LINHAS_TABELA = '#{id} tbody tr'
+    SELECT_TAMANHO_PAGINA = 'select[name="{id}_length"]'
+    BOTAO_PROXIMA_PAGINA = 'li#{id}_next'

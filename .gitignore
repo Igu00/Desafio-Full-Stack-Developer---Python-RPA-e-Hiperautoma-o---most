@@ -17,6 +17,7 @@ env/
 
 # Resultados de raspagem
 resultados/
+resultado*.json
 
 # IDE
 .vscode/

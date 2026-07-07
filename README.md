@@ -1,6 +1,6 @@
 # Portal da Transparência — Raspagem Automatizada
 
-Robô de automação web que consulta dados de **Pessoa Física** no [Portal da Transparência](https://portaldatransparencia.gov.br/pessoa/visao-geral) do Governo Federal, coletando informações pessoais, benefícios recebidos, parcelas detalhadas e capturas de tela como evidência.
+Robô de automação web que consulta dados de **Pessoa Física** no [Portal da Transparência](https://portaldatransparencia.gov.br/pessoa/visao-geral) do Governo Federal, coletando dados cadastrais, benefícios recebidos, parcelas detalhadas e capturas de tela como evidência.
 
 ---
 
@@ -9,30 +9,26 @@ Robô de automação web que consulta dados de **Pessoa Física** no [Portal da 
 - [Visão Geral](#visão-geral)
 - [Arquitetura do Projeto](#arquitetura-do-projeto)
 - [Decisões Técnicas](#decisões-técnicas)
-- [Pré-requisitos](#pré-requisitos)
 - [Instalação](#instalação)
 - [Uso via CLI](#uso-via-cli)
 - [Uso via API (FastAPI)](#uso-via-api-fastapi)
 - [Cenários de Teste](#cenários-de-teste)
-- [Integração com Make.com](#integração-com-makecom)
 - [Estrutura do Resultado (JSON)](#estrutura-do-resultado-json)
 - [Filtros Disponíveis](#filtros-disponíveis)
 - [Segurança](#segurança)
 - [Variáveis de Ambiente](#variáveis-de-ambiente)
-- [Debug no VS Code](#debug-no-vs-code)
+- [Parte 2 — Hiperautomação com n8n](#parte-2--hiperautomação-com-n8n)
 
 ---
 
 ## Visão Geral
 
-O projeto resolve o seguinte problema: dado um **CPF**, **Nome** ou **NIS**, acessar o Portal da Transparência, localizar a pessoa, extrair seus dados cadastrais, listar todos os benefícios de programas sociais que ela recebe e, para cada benefício, coletar as parcelas detalhadas com valores e datas.
-
-O fluxo completo de execução:
+Dado um **CPF**, **Nome** ou **NIS**, o robô acessa o Portal da Transparência, localiza a pessoa, extrai seus dados cadastrais, lista os benefícios de programas sociais recebidos e, para cada benefício, coleta as parcelas detalhadas com valores e datas.
 
 ```
-Acessar portal → Buscar pessoa → Aplicar filtro (opcional) → Clicar no resultado
+Acessar portal → Buscar pessoa → Aplicar filtro (opcional) → Abrir primeiro resultado
 → Coletar Nome/CPF/Localidade → Screenshot da página → Expandir recebimentos
-→ Para cada benefício: acessar detalhe → screenshot + coletar parcelas → voltar
+→ Para cada benefício: abrir detalhe → screenshot + coletar parcelas
 → Salvar tudo em JSON
 ```
 
@@ -41,45 +37,40 @@ Acessar portal → Buscar pessoa → Aplicar filtro (opcional) → Clicar no res
 ## Arquitetura do Projeto
 
 ```
-Teste Tecnico/
 ├── main.py                          # Entry point CLI (argparse)
 ├── api.py                           # Entry point API (FastAPI)
-├── requirements.txt                 # Dependências Python
-├── README.md                        # Este arquivo
+├── requirements.txt
+├── .env.example                     # Modelo de variáveis de ambiente
 │
 ├── base/
-│   ├── __init__.py
-│   └── playwright_base.py           # Classe base de automação (Playwright)
+│   └── playwright_base.py           # Ações genéricas de navegador (Playwright)
 │
 ├── log/
-│   ├── __init__.py
-│   ├── base_log.py                  # Logger com saída JSON estruturada
-│   └── log_utils.py                 # Utilitários de formatação de log
+│   └── __init__.py                  # Logger padrão do projeto
 │
 ├── robo/
-│   ├── __init__.py
 │   └── portal_transparencia/
-│       ├── __init__.py
 │       ├── locators.py              # Seletores CSS centralizados
-│       ├── web_bot.py               # Automação do navegador
-│       └── orquestrador.py          # Orquestração do fluxo de negócio
+│       ├── validacao.py             # Validação de CPF/NIS e resolução de filtros
+│       ├── web_bot.py               # Interação com o portal (o "como")
+│       └── orquestrador.py          # Fluxo de negócio (o "quê")
 │
-├── resultados/                      # JSONs gerados pela API (auto-criado)
-└── .vscode/
-    └── launch.json                  # Configurações de debug
+├── n8n/
+│   ├── workflow-consulta-portal.json  # Workflow da Parte 2 (importar no n8n)
+│   └── docker-compose.yml             # Alternativa para subir o n8n via Docker
+│
+└── resultados/                      # JSONs gerados pela API (auto-criado)
 ```
-
-### Separação de responsabilidades
 
 | Camada | Arquivo | Responsabilidade |
 |--------|---------|-----------------|
-| **Entrada** | `main.py` | Recebe argumentos CLI, valida CPF/NIS, dispara o orquestrador |
-| **Entrada** | `api.py` | Recebe requisições HTTP, valida payload, dispara o orquestrador em background |
-| **Orquestração** | `orquestrador.py` | Coordena o fluxo de negócio (o *que* fazer, sem se preocupar *como*) |
-| **Automação** | `web_bot.py` | Interage com o navegador (o *como* fazer cada ação) |
-| **Infraestrutura** | `playwright_base.py` | Métodos genéricos de automação reutilizáveis |
-| **Configuração** | `locators.py` | Todos os seletores CSS em um só lugar |
-| **Observabilidade** | `base_log.py` | Logging estruturado em JSON |
+| Entrada | `main.py` | Argumentos CLI, validação de entrada, dispara o orquestrador |
+| Entrada | `api.py` | Requisições HTTP, validação de payload, raspagem em background |
+| Orquestração | `orquestrador.py` | Coordena o fluxo e monta o JSON final |
+| Automação | `web_bot.py` | Executa cada ação no navegador |
+| Infraestrutura | `playwright_base.py` | Métodos genéricos reutilizáveis de automação |
+| Configuração | `locators.py` | Todos os seletores CSS em um só lugar |
+| Validação | `validacao.py` | Regras de entrada compartilhadas entre CLI e API |
 
 ---
 
@@ -87,154 +78,112 @@ Teste Tecnico/
 
 ### Por que Playwright (e não Selenium)?
 
-O Portal da Transparência é uma aplicação moderna com componentes dinâmicos que carregam via JavaScript. O **Playwright** foi escolhido por:
-
-- **API assíncrona nativa** (`async/await`) — se integra naturalmente com FastAPI e permite execuções simultâneas sem threads
-- **Auto-wait inteligente** — espera automaticamente elementos ficarem visíveis/clicáveis antes de interagir, reduzindo falhas por timing
-- **Seletores avançados** — suporta `:has()`, `:text-is()` e combinadores CSS que o Selenium não suporta nativamente, essenciais pra localizar elementos no portal (ex: `div.col-sm-4:has(strong:text-is("Nome")) span`)
-- **Gerenciamento simplificado de browser** — `playwright install chromium` baixa e gerencia o binário automaticamente
-- **Performance** — mais rápido que Selenium por usar o protocolo CDP diretamente
+- **API assíncrona nativa** (`async/await`) — integra naturalmente com FastAPI e permite execuções simultâneas sem threads
+- **Auto-wait** — espera elementos ficarem visíveis/clicáveis antes de interagir, reduzindo falhas por timing
+- **Seletores avançados** — `:has()` e `:text-is()` são essenciais para localizar campos no portal (ex: `div.col-sm-4:has(strong:text-is("Nome")) span`)
+- **Gerenciamento de browser simplificado** — `playwright install chromium` resolve o binário
+- **Performance** — comunicação direta via CDP, mais rápido que WebDriver
 
 ### Por que FastAPI (e não Flask)?
 
-- **Suporte nativo a `async/await`** — como o Playwright é assíncrono, FastAPI é a escolha natural. Flask exigiria wrappers e workarounds
-- **Validação automática** — Pydantic valida CPF/NIS no request antes do código ser executado
-- **Documentação automática** — gera Swagger UI em `/docs` sem configuração adicional
-- **Performance** — baseado em Starlette/uvicorn (ASGI), suporta múltiplas conexões simultâneas
+- **`async/await` nativo** — combina com o Playwright assíncrono sem workarounds
+- **Validação automática** — Pydantic valida o payload antes de qualquer processamento
+- **Swagger automático** — documentação interativa em `/docs` sem configuração extra
+- **ASGI** — múltiplas conexões simultâneas com um único worker
 
 ### Por que API assíncrona (enfileirar + polling)?
 
-O plano gratuito do Make.com tem **timeout de 40 segundos** por módulo HTTP. Uma raspagem completa leva entre 30 e 90 segundos. A solução adotada:
+Uma raspagem completa leva de 30 a 90 segundos, e plataformas de workflow (Make, n8n) têm timeout curto em requisições HTTP. Por isso:
 
-1. `POST /consulta` → recebe o pedido e retorna **imediatamente** com um `consulta_id`
-2. A raspagem roda em **background** via `asyncio.create_task()`
-3. `GET /consulta/{id}` → o Make (ou qualquer cliente) faz polling até o status mudar de `processando` para `sucesso` ou `erro`
+1. `POST /consulta` responde **imediatamente** com um `consulta_id`
+2. A raspagem roda em background via `asyncio.create_task()`, limitada por um semáforo
+3. `GET /consulta/{id}` permite acompanhar até o status mudar de `processando` para `sucesso`, `sem_resultados` ou `erro`
 
-Isso garante que nenhuma requisição estoura timeout, independente de quanto tempo a raspagem leve.
+### Por que validar apenas o formato do CPF/NIS (11 dígitos)?
 
-### Por que argparse (CLI sem modo interativo)?
-
-- **Execuções simultâneas** — pode rodar múltiplas instâncias em paralelo com `--output` diferente
-- **Automação** — pode ser chamado por scripts, cron jobs, ou pipelines CI/CD
-- **Reprodutibilidade** — o comando inteiro com todos os parâmetros fica registrado no histórico do terminal
+O portal é a fonte da verdade sobre a existência do documento. Validar dígito verificador localmente impediria a consulta de retornar o JSON de erro esperado quando o CPF é sintaticamente inválido — e o cenário de teste "CPF inexistente" exige exatamente esse JSON.
 
 ### Por que seletores centralizados em `locators.py`?
 
-Portais governamentais mudam o HTML com frequência. Centralizar todos os seletores CSS num único arquivo garante que:
+Portais governamentais mudam o HTML com frequência. Qualquer mudança exige edição em um só arquivo, e o `web_bot.py` fica limpo, sem strings CSS espalhadas.
 
-- Qualquer mudança no portal requer edição em **um só lugar**
-- O `web_bot.py` fica limpo, sem strings CSS espalhadas pelo código
-- Facilita manutenção e code review
+### Por que n8n na Parte 2 (e não Make/Zapier)?
 
-### Por que logs em JSON?
-
-Logs estruturados em JSON facilitam:
-
-- Ingestão em ferramentas de observabilidade (Datadog, ELK, CloudWatch)
-- Busca e filtragem por campos específicos (`tribunal`, `timestamp`, `ip_address`)
-- Integração com pipelines de dados
-
----
-
-## Pré-requisitos
-
-- **Python 3.10+**
-- **Playwright** com Chromium instalado
-- **ngrok** (apenas para integração com Make.com)
+- **Polling real** — o n8n permite loop de verificação (`Wait → GET → IF → volta ao Wait`) até a raspagem terminar. No plano gratuito do Make a alternativa seria um Sleep fixo, que falha quando a raspagem demora mais que o previsto
+- **Sem limite de operações** — rodando local (via `npx n8n` ou Docker), não há teto de execuções para testar e demonstrar
+- **OAuth 2.0 explícito** — a credencial do Google é criada manualmente no Google Cloud Console (consent screen, scopes, client ID/secret), demonstrando o fluxo completo de autorização
+- **Sem túnel para o robô** — o n8n local acessa a API em `localhost:8000` diretamente, sem depender de ngrok
 
 ---
 
 ## Instalação
 
-```bash
-# 1. Clonar/copiar o projeto
-cd Teste Tecnico
+Pré-requisitos: **Python 3.10+**
 
-# 2. Criar e ativar ambiente virtual
+```bash
+# 1. Criar e ativar ambiente virtual
 python -m venv venv
 venv\Scripts\activate        # Windows
 # source venv/bin/activate   # Linux/Mac
 
-# 3. Instalar dependências
+# 2. Instalar dependências
 pip install -r requirements.txt
 
-# 4. Instalar o navegador Chromium
+# 3. Instalar o navegador
 playwright install chromium
 ```
+
+> Se o Google Chrome estiver instalado na máquina, o robô o utiliza automaticamente; caso contrário, usa o Chromium do Playwright.
 
 ---
 
 ## Uso via CLI
 
-### Busca por Nome
-
 ```bash
-python main.py --nome "Maria Aparecida" --filtro "beneficiario de programa social" --visible 
-```
+# Busca por nome com filtro, navegador visível
+python main.py --nome "Maria Aparecida" --filtro "beneficiario de programa social" --visible
 
-### Busca por CPF
-
-```bash
+# Busca por CPF
 python main.py --cpf 12345678901 --output resultado_cpf.json
-```
 
-### Busca por NIS
-
-```bash
+# Busca por NIS
 python main.py --nis 12345678901
 ```
-
-### Parâmetros
 
 | Parâmetro | Obrigatório | Descrição |
 |-----------|-------------|-----------|
 | `--cpf` | Um dos três | CPF (11 dígitos, com ou sem formatação) |
 | `--nome` | Um dos três | Nome completo ou parcial |
 | `--nis` | Um dos três | NIS (11 dígitos) |
-| `--filtro` | Não | Filtro de busca (nome ou número — veja [Filtros](#filtros-disponíveis)) |
+| `--filtro` | Não | Filtro de busca — nome ou número (veja [Filtros](#filtros-disponíveis)) |
 | `--visible` | Não | Abre o navegador visível (padrão: headless) |
 | `--output` | Não | Caminho do JSON de saída (padrão: `resultado.json`) |
 
-# Exemplo usando todos os parametros
-py main.py --nome "Maria Aparecida" --filtro "beneficiario de programa social" --output resultado_1.json --visible                                                                                                          
-
-
 > `--cpf`, `--nome` e `--nis` são mutuamente exclusivos — informe apenas um.
+
+Execuções simultâneas via CLI: basta rodar múltiplas instâncias com `--output` diferente.
 
 ---
 
 ## Uso via API (FastAPI)
 
-### Iniciar o servidor
-
 ```bash
 python api.py
-# Servidor em http://localhost:8000
+# Servidor em http://localhost:8000 — Swagger em http://localhost:8000/docs
 ```
+
+> **Windows:** suba a API com `python api.py` (ou `uvicorn api:app` sem `--reload`). O modo `--reload` troca o event loop por um que não suporta subprocessos, e o Playwright não consegue abrir o navegador.
 
 ### Endpoints
 
-#### `GET /health` — Health check
+| Método | Rota | Descrição |
+|--------|------|-----------|
+| GET | `/health` | Health check |
+| GET | `/filtros` | Lista os filtros de busca disponíveis |
+| POST | `/consulta` | Inicia uma consulta e retorna `consulta_id` imediatamente |
+| GET | `/consulta/{id}` | Consulta o status/resultado (polling) |
 
-```json
-{"status": "ok"}
-```
-
-#### `GET /filtros` — Listar filtros disponíveis
-
-```json
-{
-  "filtros": [
-    {"id": 1, "nome": "Servidores E Pensionistas"},
-    {"id": 2, "nome": "Beneficiario De Programa Social"},
-    ...
-  ]
-}
-```
-
-#### `POST /consulta` — Iniciar uma consulta (retorna imediatamente)
-
-**Request:**
+**`POST /consulta` — request:**
 ```json
 {
   "nome": "Maria Aparecida",
@@ -242,7 +191,7 @@ python api.py
 }
 ```
 
-**Response (instantânea):**
+**Response (imediata):**
 ```json
 {
   "consulta_id": "a1b2c3d4",
@@ -251,100 +200,30 @@ python api.py
 }
 ```
 
-#### `GET /consulta/{consulta_id}` — Verificar status (polling)
-
-**Enquanto processa:**
-```json
-{
-  "consulta_id": "a1b2c3d4",
-  "status": "processando",
-  "resultado": null
-}
-```
-
-**Quando termina:**
+**`GET /consulta/a1b2c3d4` — quando termina:**
 ```json
 {
   "consulta_id": "a1b2c3d4",
   "status": "sucesso",
   "mensagem": "3 benefício(s) processado(s)",
-  "resultado": { ... },
-  "arquivo_json": "a1b2c3d4_20260319_190645.json"
+  "resultado": { "..." : "..." },
+  "arquivo_json": "a1b2c3d4_20260707_143000.json"
 }
 ```
 
-#### Documentação interativa
-
-Com o servidor rodando, acesse `http://localhost:8000/docs` para o Swagger UI gerado automaticamente pelo FastAPI.
-
----
-
-## Integração com Make.com
-
-A integração com o Make.com permite disparar consultas via webhook e salvar os resultados automaticamente no Google Sheets e Google Drive.
-
-### Pré-requisitos
-
-1. Conta no [Make.com](https://make.com)
-2. [ngrok](https://ngrok.com) instalado e autenticado
-
-### Subir a infraestrutura local
-
-```bash
-# Terminal 1 — API
-python api.py
-
-# Terminal 2 — Tunnel
-ngrok http 8000
-# Anote a URL gerada (ex: https://abc123.ngrok-free.app)
-```
-
-### Cenário no Make
-
-O fluxo configurado é:
-
-```
-[Webhook] → [HTTP POST /consulta] → [Sleep 80s] → [HTTP GET /consulta/{id}] → [Google Sheets] → [Google Drive]
-```
-
-| Módulo | Configuração |
-|--------|-------------|
-| **Webhook** | Custom Webhook — recebe `{nome, filtro}` ou `{cpf, filtro}` |
-| **HTTP POST** | POST para `https://SUA-URL-NGROK/consulta` com body JSON mapeado do webhook |
-| **Sleep** | 80 segundos (tempo para a raspagem completar) |
-| **HTTP GET** | GET para `https://SUA-URL-NGROK/consulta/{consulta_id}` (ID vindo do POST) |
-| **Google Sheets** | Add a Row com campos: consulta_id, status, mensagem, nome_pessoa, cpf, etc. |
-| **Google Drive** | Upload a File com o JSON completo do resultado |
-
-### Por que Sleep em vez de polling real?
-
-O plano gratuito do Make não suporta loops/repeaters avançados. O Sleep de 80 segundos é uma solução pragmática — na maioria dos casos a raspagem termina dentro desse intervalo. Em produção, pode-se usar um plano pago com módulo Repeater para polling real.
+Cada resultado também é salvo em `resultados/{consulta_id}_{data_hora}.json` — o mesmo padrão de nome usado na integração com o Google Drive (Parte 2).
 
 ---
 
 ## Cenários de Teste
 
-| #  | Cenário               | Input                                                        | Resultado Esperado                                                         |
-|----|----------------------|--------------------------------------------------------------|----------------------------------------------------------------------------|
-| 1  | Sucesso por CPF      | `cpf: "XXX.XXX.XXX-XX"` (válido e existente)                 | JSON com dados pessoais, benefícios e evidência da tela                    |
-| 2  | Erro por CPF         | `cpf: "000.000.000-00"` (inexistente no portal)              | `"Não foi possível retornar os dados no tempo de resposta solicitado"`     |
-| 3  | Sucesso por Nome     | `nome: "Maria Aparecida"`                                    | JSON com dados pessoais, benefícios e evidência da tela                    |
-| 4  | Erro por Nome        | `nome: "xyzabc123"`                                          | `"Foram encontrados 0 resultados para o termo xyzabc123"`                 |
-| 5  | Sucesso com Filtro   | `nome: "Maria"`, `filtro: "beneficiario de programa social"` | JSON filtrado por tipo de benefício, com dados e evidência                 |
-
-### Detalhes dos cenários
-
-**Cenário 1 e 3 (Sucesso):** O JSON retornado contém:
-- `status: "sucesso"`
-- `pessoa` com nome, CPF (mascarado) e localidade
-- `evidencia_base64` com screenshot da página da pessoa
-- `beneficios[]` com tipo, NIS, valor, parcelas e screenshot do detalhe
-
-**Cenário 2 (Erro CPF):** Quando o CPF é válido mas não existe no portal, a busca não retorna resultados. A mensagem diferenciada indica que o sistema tentou mas não encontrou dados.
-
-**Cenário 4 (Erro Nome):** A mensagem inclui o termo buscado para que o usuário saiba exatamente o que foi pesquisado.
-
-**Cenário 5 (Filtro):** O filtro é aplicado antes da busca, restringindo os resultados ao tipo selecionado (ex: apenas beneficiários de programa social).
+| # | Cenário | Entrada | Saída |
+|---|---------|---------|-------|
+| 1 | Sucesso por CPF | CPF/NIS válido e existente | JSON com dados coletados + evidência em Base64 |
+| 2 | Erro por CPF | CPF/NIS inexistente | `"Não foi possível retornar os dados no tempo de resposta solicitado"` |
+| 3 | Sucesso por Nome | Nome completo | JSON com o primeiro registro encontrado + evidência |
+| 4 | Erro por Nome | Nome inexistente | `"Foram encontrados 0 resultados para o termo ..."` |
+| 5 | Filtrado | Sobrenome + filtro social | JSON com o primeiro registro do filtro + evidência |
 
 ---
 
@@ -354,7 +233,7 @@ O plano gratuito do Make não suporta loops/repeaters avançados. O Sleep de 80 
 {
   "status": "sucesso",
   "mensagem": "3 benefício(s) processado(s)",
-  "data_execucao": "19/03/2026 18:47:29",
+  "data_execucao": "07/07/2026 14:30:00",
   "termo_busca": "Maria Aparecida",
   "filtro": "beneficiario de programa social",
   "pessoa": {
@@ -385,38 +264,10 @@ O plano gratuito do Make não suporta loops/repeaters avançados. O Sleep de 80 
 | Campo | Descrição |
 |-------|-----------|
 | `status` | `sucesso`, `sem_resultados` ou `erro` |
-| `pessoa` | Nome, CPF (mascarado pelo portal) e localidade |
-| `beneficios[]` | Lista de benefícios com NIS, nome, valor e parcelas detalhadas |
-| `evidencia_base64` | Screenshot da página da pessoa em Base64 (PNG) |
+| `pessoa` | Nome, CPF (mascarado pelo próprio portal) e localidade |
+| `beneficios[]` | Benefícios com NIS, nome, valor total e parcelas detalhadas |
+| `evidencia_base64` | Screenshot (PNG) da página da pessoa |
 | `detalhe_base64` | Screenshot da seção de detalhe de cada benefício |
-
----
-
-## Segurança
-
-| Prática                        | Implementação                                                             |
-|-------------------------------|---------------------------------------------------------------------------|
-| **Validação de entrada**       | CPF e NIS validados por dígitos verificadores via Pydantic                |
-| **CORS configurável**          | Origens restritas via variável de ambiente `CORS_ORIGINS`                 |
-| **Controle de concorrência**   | Semáforo (`asyncio.Semaphore`) limita raspagens simultâneas               |
-| **Limpeza de memória**         | Consultas antigas removidas automaticamente após tempo configurável       |
-| **Anti-detecção**              | Scripts que mascaram propriedades do navegador automatizado               |
-| **Exception handler global**   | Erros internos retornam mensagem genérica, sem expor stack traces         |
-| **Sem credenciais no código**  | Configurações sensíveis via variáveis de ambiente                         |
-| **`.gitignore`**               | Protege `.env`, `resultados/` e `__pycache__/` de commits acidentais     |
-
----
-
-## Variáveis de Ambiente
-
-Copie `.env.example` para `.env` e ajuste conforme necessário:
-
-| Variável                     | Padrão | Descrição                                      |
-|-----------------------------|--------|-------------------------------------------------|
-| `MAX_CONSULTAS_SIMULTANEAS` | `3`    | Limite de raspagens rodando ao mesmo tempo      |
-| `TEMPO_EXPIRACAO_CONSULTA`  | `3600` | Segundos até limpar consultas antigas da memória |
-| `CORS_ORIGINS`              | `*`    | Origens permitidas (separadas por vírgula)      |
-| `HEADLESS`                  | `true` | Executar navegador sem interface visual         |
 
 ---
 
@@ -436,7 +287,6 @@ Podem ser passados pelo nome (com ou sem acento) ou pelo número:
 | 8 | Favorecido de recurso público |
 | 9 | Emitente NFe |
 
-**Exemplo de uso:**
 ```bash
 python main.py --nome "João" --filtro "beneficiario de programa social"
 python main.py --nome "João" --filtro 2    # equivalente
@@ -444,28 +294,111 @@ python main.py --nome "João" --filtro 2    # equivalente
 
 ---
 
-## Debug no VS Code
+## Segurança
 
-O projeto inclui configurações de debug em `.vscode/launch.json`:
+| Prática | Implementação |
+|---------|---------------|
+| Validação de entrada | CPF/NIS/nome validados via Pydantic (API) e antes da execução (CLI) |
+| Autenticação opcional | Com `API_KEY` definida no `.env`, os endpoints `/consulta` exigem o header `X-API-Key` |
+| CORS configurável | Origens restritas via variável `CORS_ORIGINS` |
+| Controle de concorrência | `asyncio.Semaphore` limita raspagens simultâneas e a fila é limitada (HTTP 429 ao exceder) |
+| Limpeza de memória | Consultas finalizadas expiram e são removidas automaticamente |
+| Sem credenciais no código | Configurações via variáveis de ambiente (`.env`) |
+| `.gitignore` | Protege `.env`, `resultados/` e `venv/` de commits acidentais |
 
-| Configuração | Descrição |
-|-------------|-----------|
-| **Raspagem - Nome** | Busca por "Maria Aparecida" com filtro, modo visível |
-| **Raspagem - CPF** | Busca por CPF (edite o valor no launch.json) |
-| **API - FastAPI** | Inicia o servidor da API em modo debug |
+---
 
-Para usar: `Ctrl+Shift+D` → selecione a configuração → `F5`.
+## Variáveis de Ambiente
+
+Copie `.env.example` para `.env` e ajuste conforme necessário (carregado automaticamente via `python-dotenv`):
+
+| Variável | Padrão | Descrição |
+|----------|--------|-----------|
+| `MAX_CONSULTAS_SIMULTANEAS` | `3` | Limite de raspagens rodando ao mesmo tempo |
+| `MAX_FILA_CONSULTAS` | `10` | Máximo de consultas em andamento antes de responder 429 |
+| `TEMPO_EXPIRACAO_CONSULTA` | `3600` | Segundos até remover consultas finalizadas da memória |
+| `CORS_ORIGINS` | `*` | Origens permitidas (separadas por vírgula) |
+| `HEADLESS` | `true` | Executar navegador sem interface visual |
+| `API_KEY` | vazio | Se definida, exige o header `X-API-Key` nos endpoints `/consulta` |
+
+---
+
+## Parte 2 — Hiperautomação com n8n
+
+A Parte 2 dispara o robô via API e armazena os resultados no Google Drive e Google Sheets, com polling real até a raspagem terminar:
+
+```
+[Webhook] → [POST /consulta] → [Wait 15s] → [GET /consulta/{id}]
+→ [ainda processando? → volta ao Wait]
+→ [Google Drive: upload do JSON] → [Google Sheets: id, nome, cpf, data/hora, status, link]
+```
+
+O arquivo no Drive segue o padrão exigido: `[IDENTIFICADOR_UNICO]_[DATA_HORA].json`.
+
+### 1. Subir o n8n
+
+```bash
+# Opção A — Node.js (recomendada, sem Docker)
+npx n8n
+# Abre em http://localhost:5678 — crie a conta de owner local no primeiro acesso
+
+# Opção B — Docker
+cd n8n && docker compose up -d
+```
+
+> Na Opção B o n8n roda em container: edite os dois nós HTTP do workflow trocando `127.0.0.1:8000` por `host.docker.internal:8000`.
+
+### 2. Criar a credencial OAuth 2.0 no Google Cloud
+
+1. Acesse [console.cloud.google.com](https://console.cloud.google.com) e crie um projeto (ex: `desafio-most`)
+2. Em **APIs & Services → Library**, habilite **Google Drive API** e **Google Sheets API**
+3. Em **APIs & Services → OAuth consent screen**: tipo **External**, preencha nome do app e e-mail, e adicione seu e-mail em **Test users**
+4. Em **APIs & Services → Credentials → Create Credentials → OAuth client ID**: tipo **Web application**, e em **Authorized redirect URIs** adicione:
+   `http://localhost:5678/rest/oauth2-credential/callback`
+5. Guarde o **Client ID** e o **Client Secret**
+
+### 3. Conectar o Google no n8n
+
+1. No n8n: **Credentials → Add credential → Google Drive OAuth2 API** → cole Client ID/Secret → **Sign in with Google**
+2. Repita para **Google Sheets OAuth2 API** (mesmo Client ID/Secret)
+
+### 4. Preparar a planilha
+
+Crie uma planilha no Google Sheets com uma aba `Consultas` e a primeira linha com os cabeçalhos:
+
+```
+consulta_id | nome | cpf | data_hora | status | link_json
+```
+
+### 5. Importar e ajustar o workflow
+
+1. No n8n: **Workflows → Import from file** → selecione `n8n/workflow-consulta-portal.json`
+2. No nó **Enviar ao Google Drive**: selecione a credencial e a pasta de destino
+3. No nó **Registrar no Google Sheets**: selecione a credencial, a planilha e a aba `Consultas`
+4. Se a API usa `API_KEY`, edite o header `X-API-Key` nos dois nós HTTP
+5. **Ative o workflow** (toggle no topo) e copie a **Production URL** do nó Webhook
+
+### 6. Testar
+
+```powershell
+# Com a API rodando (python api.py) e o workflow ativo:
+Invoke-RestMethod -Method Post -Uri "http://localhost:5678/webhook/consulta-portal" `
+  -ContentType "application/json" `
+  -Body '{"nome": "Maria Aparecida", "filtro": "beneficiario de programa social"}'
+```
+
+Ao final, o JSON aparece no Drive e a linha na planilha com o link direto do arquivo.
 
 ---
 
 ## Tecnologias
 
-| Tecnologia | Versão  | Papel |
-|-----------|---------|-------|
-| Python    | 3.13    | Linguagem |
-| Playwright | 1.53   | Automação web (async, anti-detecção) |
-| FastAPI   | 0.128   | API REST assíncrona |
-| uvicorn   | latest  | Servidor ASGI |
-| Pydantic  | latest  | Validação de dados |
-| ngrok     | 3.x     | Tunnel para expor localhost |
-| Make.com  | —       | Orquestração de workflow |
+| Tecnologia | Papel |
+|-----------|-------|
+| Python 3.10+ | Linguagem |
+| Playwright | Automação web assíncrona |
+| FastAPI + uvicorn | API REST assíncrona com Swagger automático |
+| Pydantic | Validação de dados de entrada |
+| python-dotenv | Carregamento do `.env` |
+| n8n | Orquestração do workflow (Parte 2) |
+| Google Drive/Sheets API | Armazenamento dos resultados via OAuth 2.0 |

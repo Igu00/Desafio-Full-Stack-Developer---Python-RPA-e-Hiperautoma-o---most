@@ -1,0 +1,336 @@
+{
+  "name": "Consulta Portal da Transparência",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "consulta-portal",
+        "options": {}
+      },
+      "id": "wh-consulta-portal-001",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8000/consulta",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "TROQUE_PELA_API_KEY_SE_DEFINIDA"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {}
+      },
+      "id": "http-iniciar-consulta-002",
+      "name": "Iniciar consulta",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [220, 0]
+    },
+    {
+      "parameters": {
+        "amount": 15,
+        "unit": "seconds"
+      },
+      "id": "wait-15s-003",
+      "name": "Aguardar 15s",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [440, 0]
+    },
+    {
+      "parameters": {
+        "url": "=http://127.0.0.1:8000/consulta/{{ $('Iniciar consulta').item.json.consulta_id }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "TROQUE_PELA_API_KEY_SE_DEFINIDA"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "http-verificar-status-004",
+      "name": "Verificar status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [660, 0]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "processando",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-processando-005",
+      "name": "Ainda processando?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [880, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "const dados = $input.first().json;\nreturn [{ json: dados.resultado || dados }];"
+      },
+      "id": "code-extrair-resultado-006",
+      "name": "Extrair resultado",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1100, 120]
+    },
+    {
+      "parameters": {
+        "operation": "toJson",
+        "options": {}
+      },
+      "id": "convert-arquivo-007",
+      "name": "Converter para arquivo",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [1320, 120]
+    },
+    {
+      "parameters": {
+        "resource": "file",
+        "operation": "upload",
+        "name": "={{ $('Verificar status').item.json.arquivo_json || ($('Verificar status').item.json.consulta_id + '.json') }}",
+        "driveId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "My Drive",
+          "cachedResultName": "My Drive"
+        },
+        "folderId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "root",
+          "cachedResultName": "/ (Root folder)"
+        },
+        "options": {}
+      },
+      "id": "gdrive-upload-008",
+      "name": "Enviar ao Google Drive",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [1540, 120]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "col-1",
+              "name": "consulta_id",
+              "value": "={{ $('Verificar status').item.json.consulta_id }}",
+              "type": "string"
+            },
+            {
+              "id": "col-2",
+              "name": "nome",
+              "value": "={{ $('Verificar status').item.json.resultado?.pessoa?.nome || $('Verificar status').item.json.termo_busca }}",
+              "type": "string"
+            },
+            {
+              "id": "col-3",
+              "name": "cpf",
+              "value": "={{ $('Verificar status').item.json.resultado?.pessoa?.cpf || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "col-4",
+              "name": "data_hora",
+              "value": "={{ $('Verificar status').item.json.data_hora }}",
+              "type": "string"
+            },
+            {
+              "id": "col-5",
+              "name": "status",
+              "value": "={{ $('Verificar status').item.json.status }}",
+              "type": "string"
+            },
+            {
+              "id": "col-6",
+              "name": "link_json",
+              "value": "=https://drive.google.com/file/d/{{ $('Enviar ao Google Drive').item.json.id }}/view",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "set-montar-linha-009",
+      "name": "Montar linha",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1760, 120]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "list",
+          "value": ""
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "list",
+          "value": ""
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "gsheets-append-010",
+      "name": "Registrar no Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1980, 120]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Iniciar consulta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Iniciar consulta": {
+      "main": [
+        [
+          {
+            "node": "Aguardar 15s",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aguardar 15s": {
+      "main": [
+        [
+          {
+            "node": "Verificar status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verificar status": {
+      "main": [
+        [
+          {
+            "node": "Ainda processando?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ainda processando?": {
+      "main": [
+        [
+          {
+            "node": "Aguardar 15s",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Extrair resultado",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extrair resultado": {
+      "main": [
+        [
+          {
+            "node": "Converter para arquivo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Converter para arquivo": {
+      "main": [
+        [
+          {
+            "node": "Enviar ao Google Drive",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enviar ao Google Drive": {
+      "main": [
+        [
+          {
+            "node": "Montar linha",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Montar linha": {
+      "main": [
+        [
+          {
+            "node": "Registrar no Google Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "active": false
+}

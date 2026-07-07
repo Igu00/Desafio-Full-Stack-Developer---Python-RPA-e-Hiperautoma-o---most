@@ -1,56 +1,50 @@
-import asyncio
+import base64
+
 from base.playwright_base import PlaywrightBase
-from log import BaseLogger
+from log import obter_logger
 from robo.portal_transparencia.locators import Locators, FILTROS_DISPONIVEIS
 
-
-URL_PORTAL = "https://portaldatransparencia.gov.br/pessoa/visao-geral"
+URL_BASE = "https://portaldatransparencia.gov.br"
+URL_PORTAL = f"{URL_BASE}/pessoa/visao-geral"
 
 
 class WebBot(PlaywrightBase):
 
-    def __init__(self, headless=True):
-        super().__init__(Locators(), headless=headless)
-        self.logger = BaseLogger(tribunal='Portal Transparência')
+    def __init__(self, headless: bool = True):
+        super().__init__(headless=headless)
+        self.logger = obter_logger("web_bot")
 
     async def iniciar(self):
-        await self.iniciar_context()
+        await self.iniciar_browser()
 
     async def finalizar(self):
         await self.fechar_browser()
 
-    async def fechar_cookie_bar(self):
+    async def remover_cookie_bar(self):
         try:
-            await self.page.evaluate('''
-                document.querySelector("#footer-brasil")?.remove();
-                document.querySelector(".cookiebar")?.remove();
-                document.querySelector("#cookiebar")?.remove();
-            ''')
+            await self.page.evaluate("""
+                document.querySelector('#footer-brasil')?.remove();
+                document.querySelector('.cookiebar')?.remove();
+                document.querySelector('#cookiebar')?.remove();
+            """)
         except Exception:
             pass
 
     async def verificar_captcha(self):
-        tem_captcha = await self.verifica_existencia_elemento(Locators.BOTAO_CAPTCHA, timeout=3000)
-        if tem_captcha:
-            raise Exception("Captcha detectado - não é possível continuar automaticamente.")
+        if await self.page.locator(Locators.BOTAO_CAPTCHA).count():
+            raise Exception("Captcha detectado - não foi possível continuar a automação")
 
     async def acessar_portal(self):
         await self.navegar(URL_PORTAL)
         await self.esperar_carregamento()
-        await self.aguardar(1)
-
-        await self.fechar_cookie_bar()
-
-        try:
-            await self.clicar_elemento_force(Locators.BOTAO_ACESSAR_BUSCA)
-        except Exception:
-            self.logger.log_warning("Clique normal falhou, tentando via JS")
-            await self.clicar_elemento_js(Locators.BOTAO_ACESSAR_BUSCA)
+        await self.remover_cookie_bar()
+        await self.verificar_captcha()
+        await self.clicar_com_fallback(Locators.BOTAO_ACESSAR_BUSCA)
         await self.esperar_carregamento()
 
     async def realizar_busca(self, termo_busca: str, filtro: str = None):
-        await self.fechar_cookie_bar()
-        await self.esperar_elemento(Locators.INPUT_BUSCA)
+        await self.remover_cookie_bar()
+        await self.page.wait_for_selector(Locators.INPUT_BUSCA, timeout=15000)
         await self.digitar_elemento(Locators.INPUT_BUSCA, termo_busca)
 
         if filtro:
@@ -58,40 +52,37 @@ class WebBot(PlaywrightBase):
 
         await self.clicar_elemento_js(Locators.BOTAO_CONSULTAR)
         await self.esperar_carregamento()
-
-        await self.verifica_existencia_elemento(Locators.CONTAINER_RESULTADOS, timeout=20000)
-        await self.aguardar(1)
+        await self.elemento_existe(Locators.CONTAINER_RESULTADOS, timeout=20000)
 
     async def _aplicar_filtro(self, filtro: str):
-        filtro_normalizado = filtro.strip().lower()
-        seletor_label = FILTROS_DISPONIVEIS.get(filtro_normalizado)
-
-        if not seletor_label:
-            self.logger.log_warning(f"Filtro '{filtro}' não reconhecido")
+        seletor_filtro = FILTROS_DISPONIVEIS.get(filtro)
+        if not seletor_filtro:
+            self.logger.warning(f"Filtro '{filtro}' não reconhecido, busca seguirá sem filtro")
             return
 
         await self.clicar_elemento_js(Locators.BOTAO_EXPANDIR_FILTROS)
         await self.aguardar(1)
-
-        await self.clicar_elemento_js(seletor_label)
+        await self.clicar_elemento_js(seletor_filtro)
         await self.aguardar(0.5)
-        self.logger.log_info(f"Filtro aplicado: {filtro}")
+        self.logger.info(f"Filtro aplicado: {filtro}")
 
-    async def acessar_primeiro_resultado(self):
-        await self.fechar_cookie_bar()
+    async def acessar_primeiro_resultado(self) -> bool:
+        await self.remover_cookie_bar()
 
-        existe = await self.verifica_existencia_elemento(Locators.LINK_PRIMEIRO_RESULTADO, timeout=10000)
+        if await self.elemento_existe(Locators.CONTADOR_RESULTADOS, timeout=10000):
+            total = (await self.obter_texto_elemento(Locators.CONTADOR_RESULTADOS)).strip()
+            if total == "0":
+                self.logger.warning("Busca retornou 0 resultados")
+                return False
+
+        existe = await self.elemento_existe(Locators.LINK_PRIMEIRO_RESULTADO, timeout=10000)
         if not existe:
-            self.logger.log_warning("Nenhum resultado encontrado")
+            self.logger.warning("Nenhum resultado encontrado para a busca")
             return False
 
-        try:
-            await self.clicar_elemento_force(Locators.LINK_PRIMEIRO_RESULTADO)
-        except Exception:
-            await self.clicar_elemento_js(Locators.LINK_PRIMEIRO_RESULTADO)
+        await self.clicar_com_fallback(Locators.LINK_PRIMEIRO_RESULTADO)
         await self.esperar_carregamento()
         await self.aguardar(0.5)
-
         return True
 
     async def coletar_dados_pessoa(self) -> dict:
@@ -107,162 +98,171 @@ class WebBot(PlaywrightBase):
                 texto = await self.obter_texto_elemento(seletor, timeout=timeout)
                 dados[chave] = texto.strip()
             except Exception:
-                self.logger.log_warning(f"Campo '{chave}' não encontrado")
+                self.logger.warning(f"Campo '{chave}' não encontrado na página")
 
         return dados
 
     async def capturar_evidencia(self) -> str:
         return await self.capturar_screenshot_base64()
 
-    async def expandir_recebimentos(self):
-        await self.fechar_cookie_bar()
+    async def expandir_recebimentos(self) -> bool:
+        await self.remover_cookie_bar()
 
-        existe = await self.verifica_existencia_elemento(Locators.BOTAO_EXPANDIR_RECEBIMENTOS, timeout=8000)
+        existe = await self.elemento_existe(Locators.BOTAO_EXPANDIR_RECEBIMENTOS, timeout=8000)
         if not existe:
-            self.logger.log_warning("Seção de recebimentos não encontrada")
+            self.logger.warning("Seção de recebimentos de recursos não encontrada")
             return False
 
-        try:
-            await self.clicar_elemento_force(Locators.BOTAO_EXPANDIR_RECEBIMENTOS)
-        except Exception:
-            await self.clicar_elemento_js(Locators.BOTAO_EXPANDIR_RECEBIMENTOS)
+        await self.clicar_com_fallback(Locators.BOTAO_EXPANDIR_RECEBIMENTOS)
         await self.aguardar(1)
         return True
 
     async def coletar_beneficios_resumo(self) -> list:
         beneficios = []
 
-        try:
-            existe = await self.verifica_existencia_elemento(Locators.BLOCOS_BENEFICIO, timeout=8000)
-            if not existe:
-                self.logger.log_info("Nenhum benefício encontrado")
-                return beneficios
+        existe = await self.elemento_existe(Locators.BLOCOS_BENEFICIO, timeout=8000)
+        if not existe:
+            self.logger.info("Nenhum benefício encontrado")
+            return beneficios
 
-            blocos = await self.page.locator(Locators.BLOCOS_BENEFICIO).all()
+        blocos = await self.page.locator(Locators.BLOCOS_BENEFICIO).all()
+        for bloco in blocos:
+            try:
+                responsivo = bloco.locator("div.responsive")
+                tipo_recurso = (await responsivo.locator("strong").first.inner_text()).strip()
 
-            for bloco in blocos:
-                try:
-                    responsivo = bloco.locator('div.responsive')
-                    nome = (await responsivo.locator('strong').first.inner_text()).strip()
-                    linhas = await responsivo.locator('tbody tr').all()
-
-                    for linha in linhas:
-                        colunas = await linha.locator('td').all()
-                        nis = ""
-                        nome_beneficiario = ""
-                        valor_recebido = ""
-                        link_detalhar = ""
-
-                        try:
-                            link_el = colunas[0].locator('a.br-button')
-                            link_detalhar = await link_el.get_attribute('href') or ""
-                        except Exception:
-                            pass
-
-                        try:
-                            nis = (await colunas[1].inner_text()).strip()
-                        except Exception:
-                            pass
-
-                        try:
-                            nome_beneficiario = (await colunas[2].inner_text()).strip()
-                        except Exception:
-                            pass
-
-                        try:
-                            valor_recebido = (await colunas[3].inner_text()).strip()
-                        except Exception:
-                            pass
-
-                        beneficios.append({
-                            "tipo_recurso": nome,
-                            "nis": nis,
-                            "nome_beneficiario": nome_beneficiario,
-                            "valor_recebido": valor_recebido,
-                            "link_detalhar": link_detalhar
-                        })
-
-                except Exception as e:
-                    self.logger.log_error(f"Erro ao ler bloco de benefício: {e}")
-
-        except Exception as e:
-            self.logger.log_error(f"Erro ao coletar benefícios: {e}")
+                for linha in await responsivo.locator("tbody tr").all():
+                    beneficio = await self._ler_linha_beneficio(linha, tipo_recurso)
+                    beneficios.append(beneficio)
+            except Exception as e:
+                self.logger.error(f"Erro ao ler bloco de benefício: {e}")
 
         return beneficios
 
-    async def acessar_detalhe_beneficio(self, link: str):
+    async def _ler_linha_beneficio(self, linha, tipo_recurso: str) -> dict:
+        beneficio = {
+            "tipo_recurso": tipo_recurso,
+            "nis": "",
+            "nome_beneficiario": "",
+            "valor_recebido": "",
+            "link_detalhar": "",
+        }
+
+        colunas = await linha.locator("td").all()
+        try:
+            beneficio["link_detalhar"] = await colunas[0].locator("a.br-button").get_attribute("href") or ""
+        except Exception:
+            pass
+
+        campos = [("nis", 1), ("nome_beneficiario", 2), ("valor_recebido", 3)]
+        for chave, indice in campos:
+            try:
+                beneficio[chave] = (await colunas[indice].inner_text()).strip()
+            except Exception:
+                pass
+
+        return beneficio
+
+    async def acessar_detalhe_beneficio(self, link: str) -> bool:
         if not link:
             return False
 
-        url_base = "https://portaldatransparencia.gov.br"
-        url_completa = link if link.startswith('http') else f"{url_base}{link}"
-
-        await self.navegar(url_completa)
+        url = link if link.startswith("http") else f"{URL_BASE}{link}"
+        await self.navegar(url)
         await self.esperar_carregamento()
-        await self.aguardar(0.5)
-
-        await self.fechar_cookie_bar()
+        await self.remover_cookie_bar()
         await self.verificar_captcha()
-
         return True
 
     async def capturar_detalhe_beneficio_base64(self) -> str:
-        import base64
-        existe = await self.verifica_existencia_elemento(Locators.ACCORDION_DETALHE, timeout=10000)
+        existe = await self.elemento_existe(Locators.ACCORDION_DETALHE, timeout=10000)
         if not existe:
-            self.logger.log_warning("Detalhe do benefício não encontrado")
+            self.logger.warning("Seção de detalhe do benefício não encontrada")
             return ""
 
-        elemento = self.page.locator(Locators.ACCORDION_DETALHE)
-        screenshot_bytes = await elemento.screenshot()
-        return base64.b64encode(screenshot_bytes).decode('utf-8')
+        screenshot = await self.page.locator(Locators.ACCORDION_DETALHE).first.screenshot()
+        return base64.b64encode(screenshot).decode("utf-8")
 
     async def coletar_parcelas_detalhe(self) -> list:
         parcelas = []
 
-        try:
-            existe = await self.verifica_existencia_elemento(Locators.TABELA_DETALHE, timeout=10000)
-            if not existe:
-                return parcelas
+        existe = await self.elemento_existe(Locators.TABELA_DETALHE, timeout=10000)
+        if not existe:
+            return parcelas
 
-            # Exibe todas as linhas de uma vez (sem paginação)
-            try:
-                tem_btn = await self.verifica_existencia_elemento(Locators.BOTAO_PAGINACAO_COMPLETA, timeout=3000)
-                if tem_btn:
-                    await self.clicar_elemento(Locators.BOTAO_PAGINACAO_COMPLETA)
-                    await self.aguardar(2)
-            except Exception:
-                pass
-
-            headers_els = await self.page.locator(Locators.HEADERS_DETALHE).all()
-            headers = []
-            for h in headers_els:
-                texto = (await h.inner_text()).strip()
-                if texto:
-                    headers.append(texto)
-
-            linhas = await self.page.locator(Locators.LINHAS_DETALHE).all()
-            for linha in linhas:
-                colunas = await linha.locator('td').all()
-                valores = []
-                for col in colunas:
-                    span = col.locator('span').first
-                    try:
-                        texto = (await span.inner_text()).strip()
-                    except Exception:
-                        texto = (await col.inner_text()).strip()
-                    valores.append(texto)
-
-                if len(valores) >= len(headers):
-                    registro = dict(zip(headers, valores))
-                    parcelas.append(registro)
-
-        except Exception as e:
-            self.logger.log_error(f"Erro ao coletar parcelas: {e}")
+        for tabela in await self.page.locator(Locators.TABELA_DETALHE).all():
+            if not await tabela.is_visible():
+                continue
+            id_tabela = await tabela.get_attribute("id")
+            parcelas.extend(await self._coletar_parcelas_tabela(id_tabela))
 
         return parcelas
 
-    async def voltar_pagina(self):
-        await self.page.go_back()
-        await self.esperar_carregamento()
-        await self.aguardar(1)
+    async def _coletar_parcelas_tabela(self, id_tabela: str) -> list:
+        parcelas = []
+        await self._ampliar_tamanho_pagina(id_tabela)
+        headers = await self._coletar_headers_tabela(id_tabela)
+
+        pagina_anterior = None
+        for _ in range(50):
+            pagina = await self._coletar_parcelas_pagina(id_tabela, headers)
+            if pagina == pagina_anterior:
+                break
+            parcelas.extend(pagina)
+            pagina_anterior = pagina
+            if not await self._ir_para_proxima_pagina(id_tabela):
+                break
+
+        return parcelas
+
+    async def _ampliar_tamanho_pagina(self, id_tabela: str):
+        try:
+            seletor = Locators.SELECT_TAMANHO_PAGINA.format(id=id_tabela)
+            await self.page.locator(seletor).select_option("30")
+            await self.aguardar(1.5)
+        except Exception:
+            pass
+
+    async def _coletar_headers_tabela(self, id_tabela: str) -> list:
+        headers = []
+        seletor = Locators.HEADERS_TABELA.format(id=id_tabela)
+        for header in await self.page.locator(seletor).all():
+            texto = (await header.inner_text()).strip()
+            if texto:
+                headers.append(texto)
+        return headers
+
+    async def _coletar_parcelas_pagina(self, id_tabela: str, headers: list) -> list:
+        parcelas = []
+        seletor = Locators.LINHAS_TABELA.format(id=id_tabela)
+        for linha in await self.page.locator(seletor).all():
+            valores = [await self._texto_celula(coluna) for coluna in await linha.locator("td").all()]
+            if len(valores) >= len(headers):
+                parcelas.append(dict(zip(headers, valores)))
+        return parcelas
+
+    async def _texto_celula(self, coluna) -> str:
+        try:
+            span = coluna.locator("span").first
+            if await span.count():
+                return (await span.inner_text(timeout=5000)).strip()
+            return (await coluna.inner_text(timeout=5000)).strip()
+        except Exception:
+            return ""
+
+    async def _ir_para_proxima_pagina(self, id_tabela: str) -> bool:
+        try:
+            seletor = Locators.BOTAO_PROXIMA_PAGINA.format(id=id_tabela)
+            botao = self.page.locator(seletor).first
+            if not await botao.count() or not await botao.is_visible():
+                return False
+
+            classes = await botao.get_attribute("class") or ""
+            if "disabled" in classes:
+                return False
+
+            await botao.click()
+            await self.aguardar(1.5)
+            return True
+        except Exception:
+            return False
